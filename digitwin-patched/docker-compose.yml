@@ -1,0 +1,109 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: digitwin
+      POSTGRES_USER: digitwin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD (URL-safe chars or use PGPASSWORD)}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # NOTE: initdb runs only on an empty volume. Run `alembic stamp head` once if using this mount,
+      # or remove the mount below and always apply schema via `alembic upgrade head`.
+      - ./01-db-and-scheduler/db/schema.sql:/docker-entrypoint-initdb.d/001_schema.sql:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U digitwin -d digitwin"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  egress-proxy:
+    build:
+      context: ./02-manus-worker
+      dockerfile: Dockerfile.egress
+    environment:
+      EGRESS_PROXY_TOKEN: ${EGRESS_PROXY_TOKEN:?set EGRESS_PROXY_TOKEN}
+      ALLOW_PRIVATE_URLS: ${ALLOW_PRIVATE_URLS:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    networks:
+      - internal
+      - egress
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8088/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  worker:
+    build:
+      context: ./02-manus-worker
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      egress-proxy:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://digitwin:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/digitwin
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET (32+ chars)}
+      JWT_ISSUER: ${JWT_ISSUER:-digitwin}
+      JWT_AUDIENCE: ${JWT_AUDIENCE:-digitwin-clients}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      MANUS_WORKER_TOKEN: ${MANUS_WORKER_TOKEN:?set MANUS_WORKER_TOKEN}
+      EGRESS_PROXY_URL: http://egress-proxy:8088
+      EGRESS_PROXY_TOKEN: ${EGRESS_PROXY_TOKEN:?set EGRESS_PROXY_TOKEN}
+      ALLOW_PRIVATE_URLS: ${ALLOW_PRIVATE_URLS:-false}
+      DRY_RUN_CONNECTORS: ${DRY_RUN_CONNECTORS:-true}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+      SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+      WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-}
+      WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+      WHATSAPP_ACCESS_TOKEN: ${WHATSAPP_ACCESS_TOKEN:-}
+      GOOGLE_CALENDAR_ACCESS_TOKEN: ${GOOGLE_CALENDAR_ACCESS_TOKEN:-}
+      STALE_TASK_TIMEOUT_MINUTES: ${STALE_TASK_TIMEOUT_MINUTES:-15}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    ports:
+      # Bind to localhost only so the worker isn't exposed on public interfaces over plain HTTP.
+      - "127.0.0.1:8080:8080"
+    networks:
+      - internal
+      # NOTE: `frontend` allows inbound host traffic AND outbound internet (needed for OpenAI & SMTP).
+      # To enforce egress-proxy-only isolation in production, add host firewall/egress rules blocking
+      # arbitrary outbound HTTP(S) from the worker container except your LLM/SMTP relay.
+      - frontend
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  pgdata:
+
+networks:
+  internal:
+    internal: true
+  frontend:
+  egress:

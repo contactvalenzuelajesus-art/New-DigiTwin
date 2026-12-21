@@ -1,0 +1,6 @@
+{
+  "name": "DigiTwin Patch Bundle",
+  "description": "Download the complete security-patched and debugged DigiTwin repository archive.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
